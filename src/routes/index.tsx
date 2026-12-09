@@ -61,6 +61,7 @@ function Shelf({
   const { data, isLoading } = useQuery({
     queryKey: ["stories", { shelf: tag ?? genre ?? "latest" }],
     queryFn: () => fetchStories({ ...(genre ? { genre } : {}), ...(tag ? { tag } : {}) }),
+    refetchInterval: 60_000,
   });
 
   const scrollerRef = useRef<HTMLDivElement>(null);

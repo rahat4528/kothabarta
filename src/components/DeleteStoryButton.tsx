@@ -41,6 +41,8 @@ export function DeleteStoryButton({
     setBusy(false);
     if (error) return toast.error(error.message);
     qc.invalidateQueries({ queryKey: ["my-stories"] });
+    qc.invalidateQueries({ queryKey: ["stories"] });
+    qc.invalidateQueries({ queryKey: ["writer-stories"] });
     toast.success(t("deleted"));
     if (redirectTo) navigate({ to: redirectTo });
   }

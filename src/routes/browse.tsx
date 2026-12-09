@@ -81,6 +81,7 @@ function Browse() {
   const { data, isLoading } = useQuery({
     queryKey: ["stories", filters],
     queryFn: () => fetchStories(filters),
+    refetchInterval: 60_000,
   });
 
   const catById = useMemo(

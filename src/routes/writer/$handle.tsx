@@ -5,7 +5,12 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { authorName, fetchCategories, type Profile, type Story } from "@/lib/data";
-import { REMOVED_DUPLICATE_STORY_IDS, enrichStoryWithUniqueCover } from "@/lib/stories";
+import {
+  REMOVED_DUPLICATE_STORY_IDS,
+  enrichStoryWithUniqueCover,
+  fetchLatestPublishedPartDates,
+  sortStoriesChronologically,
+} from "@/lib/stories";
 import { ShareButton } from "@/components/ShareButton";
 import { WriterRating } from "@/components/WriterRating";
 import { StoryCard } from "@/components/StoryCard";
@@ -52,11 +57,14 @@ function WriterPage() {
         .eq("is_published", true)
         .order("created_at", { ascending: false });
       if (error) throw error;
-      return ((data ?? []) as Story[])
-        .filter((s) => !REMOVED_DUPLICATE_STORY_IDS.has(s.id))
-        .map(enrichStoryWithUniqueCover);
+      const filtered = ((data ?? []) as Story[]).filter(
+        (s) => !REMOVED_DUPLICATE_STORY_IDS.has(s.id),
+      );
+      const partDates = await fetchLatestPublishedPartDates(filtered.map((s) => s.id));
+      return sortStoriesChronologically(filtered, partDates).map(enrichStoryWithUniqueCover);
     },
     enabled: !!profile,
+    refetchInterval: 60_000,
   });
 
   const { data: categories } = useQuery({ queryKey: ["categories"], queryFn: fetchCategories });

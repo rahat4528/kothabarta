@@ -71,6 +71,108 @@ export async function fetchProfilesByIds(ids: string[]) {
   return Object.fromEntries(((data ?? []) as Profile[]).map((p) => [p.id, p]));
 }
 
+const CLOCK_SKEW_TOLERANCE_MS = 60_000;
+
+/**
+ * Parses an ISO-like timestamp into UTC milliseconds, gracefully rolling over
+ * out-of-range calendar days present in static seed data (e.g. "2026-08-99").
+ */
+export function parseStoryTimestampMs(iso?: string | null): number {
+  if (!iso) return 0;
+  const parsed = Date.parse(iso);
+  if (!Number.isNaN(parsed)) return parsed;
+
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z?)?$/);
+  if (!m) return 0;
+
+  return Date.UTC(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    Number(m[4] ?? 0),
+    Number(m[5] ?? 0),
+    Number(m[6] ?? 0),
+    Number((m[7] ?? "0").padEnd(3, "0")),
+  );
+}
+
+/**
+ * Resolves a story's effective publication timestamp (story.published_at if present,
+ * then its latest non-future published part's published_at, falling back to created_at).
+ */
+export function getStoryPublishedTimestampMs(
+  story: Story & { published_at?: string | null },
+  partPublishedAtByStoryId?: Record<string, string>,
+): number {
+  const effectiveIso =
+    story.published_at ?? partPublishedAtByStoryId?.[story.id] ?? story.created_at;
+  return parseStoryTimestampMs(effectiveIso);
+}
+
+/**
+ * Filters out stories scheduled for the future and sorts newest published first.
+ */
+export function sortStoriesChronologically(
+  stories: Story[],
+  partPublishedAtByStoryId?: Record<string, string>,
+  nowMs = Date.now(),
+): Story[] {
+  const cutoff = nowMs + CLOCK_SKEW_TOLERANCE_MS;
+  return stories
+    .filter((s) => getStoryPublishedTimestampMs(s, partPublishedAtByStoryId) <= cutoff)
+    .sort((a, b) => {
+      const diff =
+        getStoryPublishedTimestampMs(b, partPublishedAtByStoryId) -
+        getStoryPublishedTimestampMs(a, partPublishedAtByStoryId);
+      if (diff !== 0) return diff;
+      return parseStoryTimestampMs(b.created_at) - parseStoryTimestampMs(a.created_at);
+    });
+}
+
+export async function fetchLatestPublishedPartDates(
+  storyIds: string[],
+  nowMs = Date.now(),
+): Promise<Record<string, string>> {
+  if (storyIds.length === 0) return {};
+  try {
+    const { data, error } = await supabase
+      .from("parts")
+      .select("story_id, published_at")
+      .in("story_id", storyIds)
+      .eq("is_draft", false)
+      .not("published_at", "is", null)
+      .order("published_at", { ascending: false });
+
+    if (error || !data) return {};
+
+    const cutoff = nowMs + CLOCK_SKEW_TOLERANCE_MS;
+    const result: Record<string, string> = {};
+    const earliestFuture: Record<string, string> = {};
+
+    for (const row of data as Array<{ story_id: string; published_at: string | null }>) {
+      if (!row.published_at) continue;
+      const ts = parseStoryTimestampMs(row.published_at);
+      if (ts <= cutoff) {
+        if (!(row.story_id in result)) {
+          result[row.story_id] = row.published_at;
+        }
+      } else {
+        earliestFuture[row.story_id] = row.published_at;
+      }
+    }
+
+    for (const [sid, futureIso] of Object.entries(earliestFuture)) {
+      if (!(sid in result)) {
+        result[sid] = futureIso;
+      }
+    }
+    return result;
+  } catch (err) {
+    console.error("Failed to query part publication dates:", err);
+    return {};
+  }
+}
+
 export async function fetchStories(filters: StoryFilters = {}) {
   let dbStories: Story[] = [];
   try {
@@ -78,13 +180,8 @@ export async function fetchStories(filters: StoryFilters = {}) {
       .from("stories")
       .select("*")
       .eq("is_published", true)
-      .order("created_at", { ascending: false });
-
-    if (filters.limit) {
-      q = q.limit(filters.limit);
-    } else {
-      q = q.limit(120);
-    }
+      .order("created_at", { ascending: false })
+      .limit(filters.limit ? Math.max(filters.limit * 2, 120) : 200);
 
     if (filters.genre && filters.genre !== "all") q = q.overlaps("genres", [filters.genre]);
     if (filters.status && filters.status !== "all") q = q.eq("status", filters.status);
@@ -150,8 +247,31 @@ export async function fetchStories(filters: StoryFilters = {}) {
     }
   }
 
-  // Combined collection and DB stories
-  const combined = [...filtered99, ...filteredDb].map(enrichStoryWithUniqueCover);
+  // Resolve actual publication timestamps for DB and static collection stories
+  const nowMs = Date.now();
+  const partPublishedAtByStoryId = await fetchLatestPublishedPartDates(
+    filteredDb.map((s) => s.id),
+    nowMs,
+  );
+  for (const s of filtered99) {
+    const publishedParts = (COLLECTION_99_PARTS[s.id] ?? []).filter(
+      (p) => !p.is_draft && p.published_at,
+    );
+    const latestLivePart = publishedParts
+      .filter((p) => parseStoryTimestampMs(p.published_at) <= nowMs + CLOCK_SKEW_TOLERANCE_MS)
+      .sort((a, b) => parseStoryTimestampMs(b.published_at) - parseStoryTimestampMs(a.published_at))[0];
+    const targetPart = latestLivePart ?? publishedParts[0];
+    if (targetPart?.published_at) {
+      partPublishedAtByStoryId[s.id] = targetPart.published_at;
+    }
+  }
+
+  // Combine and sort chronologically so the newest published story always appears first
+  const combined = sortStoriesChronologically(
+    [...filteredDb, ...filtered99],
+    partPublishedAtByStoryId,
+    nowMs,
+  ).map(enrichStoryWithUniqueCover);
   const finalStories = filters.limit ? combined.slice(0, filters.limit) : combined;
 
   const profiles = await fetchProfilesByIds(finalStories.map((s) => s.writer_id));

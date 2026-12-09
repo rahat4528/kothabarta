@@ -129,6 +129,8 @@ function StoryEditor() {
     if (error) return toast.error(error.message);
     qc.invalidateQueries({ queryKey: ["story", storyId] });
     qc.invalidateQueries({ queryKey: ["my-stories"] });
+    qc.invalidateQueries({ queryKey: ["stories"] });
+    qc.invalidateQueries({ queryKey: ["writer-stories"] });
     toast.success("Saved");
   }
 
@@ -341,6 +343,8 @@ function PartsPanel({ storyId, parts }: { storyId: string; parts: Part[] }) {
     if (error) return toast.error(error.message);
     setEditing(null);
     qc.invalidateQueries({ queryKey: ["parts", storyId] });
+    qc.invalidateQueries({ queryKey: ["stories"] });
+    qc.invalidateQueries({ queryKey: ["writer-stories"] });
     toast.success("Saved");
   }
 

@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { PenLine, X } from "lucide-react";
@@ -38,6 +38,7 @@ export const Route = createFileRoute("/write")({
 function QuickWrite() {
   const { t, lang } = useI18n();
   const { user, loading } = useAuth();
+  const qc = useQueryClient();
   const navigate = useNavigate();
 
   const [title, setTitle] = useState("");
@@ -97,6 +98,11 @@ function QuickWrite() {
     });
     setBusy(false);
     if (partErr) return toast.error(partErr.message);
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ["stories"] }),
+      qc.invalidateQueries({ queryKey: ["my-stories"] }),
+      qc.invalidateQueries({ queryKey: ["writer-stories"] }),
+    ]);
     toast.success(publish ? t("published") : t("draft"));
     navigate(
       publish
